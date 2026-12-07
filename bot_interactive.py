@@ -470,6 +470,20 @@ def watchdog():
 
 if __name__ == "__main__":
     load_state()
+
+    # Deploy/Restart ဖြစ်တိုင်း သတင်းစာ ထပ်မပို့မိစေရန်:
+    # Render free မှာ redeploy လုပ်ရင် sent_state.json ပျောက်သည်။ ထို့ကြောင့် ၆:၀၀ ကျော်မှ
+    # စတင်လာရင် "ဒီနေ့ ပို့ပြီးသား" လို့ ယူဆမည်။ (နောက်ကျပြန်ထပြီး ပို့စေချင်ရင်
+    # Render Environment မှာ CATCHUP_ON_START=1 ထည့်ပါ)
+    if os.environ.get("CATCHUP_ON_START") != "1":
+        _n = now_mm()
+        _m = _n.hour * 60 + _n.minute
+        if _m >= 365 and state["post"] != _n.date():
+            state["post"] = _n.date()
+        if _m >= 370 and state["paper"] != _n.date():
+            state["paper"] = _n.date()
+        save_state()
+
     start_worker("web", run_http)
     start_worker("scheduler", run_scheduler)
     Thread(target=watchdog, daemon=True, name="watchdog").start()
