@@ -7,10 +7,11 @@ Daily Newspaper Bot (Render)
 Environment variables (Render): BOT_TOKEN, CHANNEL_ID
 """
 
+import json
 import os
 import time
 import urllib.parse
-from datetime import datetime
+from datetime import date, datetime
 from threading import Thread
 from urllib.parse import unquote
 
@@ -341,12 +342,37 @@ def daily_paper_job():
 # ===========================
 # 6. Scheduler
 # ===========================
-state = {"post": None, "paper": None, "notfound": None, "last_try": 0.0}
+STATE_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "sent_state.json")
+state = {"post": None, "paper": None, "notfound": None, "last_try": 0.0, "heartbeat": time.time()}
+
+
+def load_state():
+    """Restart ဖြစ်ရင်လည်း ဒီနေ့ ပို့ပြီးသားကို မှတ်မိစေရန် (instance တူရင် အလုပ်လုပ်သည်)"""
+    try:
+        with open(STATE_FILE, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        for key in ("post", "paper"):
+            if data.get(key):
+                state[key] = date.fromisoformat(data[key])
+    except Exception:
+        pass
+
+
+def save_state():
+    try:
+        with open(STATE_FILE, "w", encoding="utf-8") as f:
+            json.dump(
+                {k: (state[k].isoformat() if state[k] else None) for k in ("post", "paper")},
+                f,
+            )
+    except Exception as e:
+        print(f"save_state error: {e}")
 
 
 def run_scheduler():
     while True:
         try:
+            state["heartbeat"] = time.time()
             if CHANNEL_ID:
                 now = now_mm()
                 today = now.date()
@@ -355,21 +381,24 @@ def run_scheduler():
                 # ၆:၀၀ - ၆:၅၉ : Morning post (တစ်ရက်တစ်ခါ)
                 if 360 <= minutes < 420 and state["post"] != today:
                     state["post"] = today
+                    save_state()
                     send_morning_post()
 
-                # ၆:၀၅ - ၇:၅၉ : သတင်းစာ (မရသေးရင် ၁၀ မိနစ်တစ်ခါ ပြန်စမ်း)
+                # ၆:၀၅ - ၁၁:၅၉ : သတင်းစာ (မရသေးရင် ၁၀ မိနစ်တစ်ခါ ပြန်စမ်း)
+                # Bot နောက်ကျပြန်ထလာလည်း ၁၂:၀၀ မတိုင်ခင်ဆိုရင် ဒီနေ့ထုတ်ကို ဆက်ပို့မည်
                 if (
-                    365 <= minutes < 480
+                    365 <= minutes < 720
                     and state["paper"] != today
                     and time.time() - state["last_try"] >= 600
                 ):
                     state["last_try"] = time.time()
                     if daily_paper_job():
                         state["paper"] = today
+                        save_state()
 
-                # ၈:၀၀ ထိ မရသေးရင် အကြောင်းကြား (တစ်ရက်တစ်ခါ)
+                # ၈:၀၀ ထိ မရသေးရင် အကြောင်းကြား (တစ်ရက်တစ်ခါ၊ ပြန်စမ်းတာ ဆက်လုပ်မည်)
                 if (
-                    480 <= minutes < 540
+                    480 <= minutes < 720
                     and state["paper"] != today
                     and state["notfound"] != today
                 ):
@@ -396,19 +425,54 @@ def home():
 
 @app.route("/health")
 def health():
-    return {"status": "ok", "time": now_mm().isoformat()}
+    """Scheduler အသက်ရှင်နေမှ 200 ပြန်သည် (၅ မိနစ်ကျော် ရပ်နေရင် 503 → UptimeRobot က Down ပြ/အကြောင်းကြား)"""
+    age = time.time() - state["heartbeat"]
+    ok = age < 300
+    body = {
+        "status": "ok" if ok else "scheduler_stalled",
+        "scheduler_age_sec": int(age),
+        "time": now_mm().isoformat(),
+        "paper_sent_today": state["paper"] == now_mm().date(),
+    }
+    return body, (200 if ok else 503)
 
 
 def run_http():
-    app.run(host="0.0.0.0", port=PORT, threaded=True)
+    while True:
+        try:
+            app.run(host="0.0.0.0", port=PORT, threaded=True)
+        except Exception as e:
+            print(f"Web server error: {e} - 5 စက္ကန့်အကြာ ပြန်စမည်")
+            time.sleep(5)
 
 
 # ===========================
-# 8. Main
+# 8. Watchdog + Main
 # ===========================
+workers = {}
+
+
+def start_worker(name, target):
+    t = Thread(target=target, daemon=True, name=name)
+    t.start()
+    workers[name] = (t, target)
+
+
+def watchdog():
+    """Thread တစ်ခု သေသွားရင် ပြန်စနှိုးပေးသည်"""
+    while True:
+        time.sleep(60)
+        for name, (t, target) in list(workers.items()):
+            if not t.is_alive():
+                print(f"⚠️ {name} thread သေသွားသဖြင့် ပြန်စနေသည်")
+                start_worker(name, target)
+
+
 if __name__ == "__main__":
-    Thread(target=run_http, daemon=True).start()
-    Thread(target=run_scheduler, daemon=True).start()
+    load_state()
+    start_worker("web", run_http)
+    start_worker("scheduler", run_scheduler)
+    Thread(target=watchdog, daemon=True, name="watchdog").start()
 
     print("Bot started...")
     # 409 Conflict (instance အဟောင်းက မပိတ်သေးခြင်း) ဖြစ်လည်း မပျက်ဘဲ ပြန်စမ်းမည်
